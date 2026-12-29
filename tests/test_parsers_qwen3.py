@@ -8,7 +8,7 @@ import json
 import pytest
 
 from tests.parser_util import args, check_streaming, collect, names, stream
-from trnrt.serve.parsers import StreamParser, parse_full
+from trnrt.serve.parsers import StreamParser, _schema_types, parse_full
 
 TAGS = (
     "<think>",
@@ -170,6 +170,18 @@ def test_a_schema_reference_gives_the_type_it_names(parameters, values, tool_par
     kw = {**KW, "tool_parser": tool_parser, "tool_defs": [{"function": {"name": "f", "parameters": parameters}}]}
     m = check_streaming(f"<tool_call>{out}</tool_call>", forbidden=TAGS, **kw)
     assert args(m) == [values]
+
+
+def test_schema_references_repeat_chain_and_index_lists():
+    defs = {"Any": {}, "End": {"type": "integer"}, **{f"A{i}": {"$ref": f"#/$defs/A{i + 1}"} for i in range(3000)}}
+    defs["A3000"] = {"$ref": "#/$defs/End"}
+    root = {"$defs": defs, "anyOf": [{"type": "null"}, {"type": "integer"}]}
+    twice = [{"$ref": "#/$defs/Any", "type": t} for t in ("string", "integer")]
+    assert _schema_types({"anyOf": twice}, root) == {"string", "integer"}
+    assert _schema_types({"$ref": "#/$defs/A0"}, root) == {"integer"}  # longer than Python's stack
+    assert _schema_types({"$ref": "#/anyOf/1"}, root) == {"integer"}
+    for index in ("-1", "+1", "01", "2", ""):
+        assert _schema_types({"$ref": f"#/anyOf/{index}"}, root) == {"string"}
 
 
 def test_a_value_that_does_not_fit_its_type_stays_a_string():

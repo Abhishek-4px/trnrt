@@ -128,53 +128,62 @@ def _ref_target(ref, root):
         return None
     for part in unquote(ref).split("/")[1:]:
         try:
-            root = root[int(part)] if isinstance(root, list) else root[part.replace("~1", "/").replace("~0", "~")]
-        except (KeyError, IndexError, TypeError, ValueError):
+            if isinstance(root, list):
+                root = root[int(part)] if re.fullmatch("0|[1-9][0-9]*", part) else None
+            else:
+                root = root[part.replace("~1", "/").replace("~0", "~")]
+        except (KeyError, IndexError, TypeError):
             return None
     return root
 
 
-def _schema_types(schema, root=None, seen: set[str] | None = None) -> set[str]:
+def _schema_types(schema, root=None) -> set[str]:
     """utils.py extract_types_from_schema: `type` (string or list), types implied by `enum`,
-    and anyOf / oneOf / allOf, recursively; {"string"} when nothing is declared. Also what a `$ref` into root names
-    (Pydantic writes every nested model and enum as one), each followed once (seen)."""
-    if not isinstance(schema, dict):
-        return {"string"}
-    seen = set() if seen is None else seen
+    and anyOf / oneOf / allOf, at any depth; {"string"} when nothing is declared. Also what a `$ref` into root names
+    (Pydantic writes every nested model and enum as one), each followed once."""
     types: set[str] = set()
-    ref = schema.get("$ref", "")
-    target = _ref_target(ref, root)
-    if isinstance(target, dict):
-        if ref in seen:
-            return set()
-        seen.add(ref)
-        types |= _schema_types(target, root, seen)
-    t = schema.get("type")
-    if isinstance(t, str):
-        types.add(t)
-    elif isinstance(t, list):
-        types.update(x for x in t if isinstance(x, str))
-    enum = schema.get("enum")
-    for v in enum if isinstance(enum, list) else ():
-        types.add(
-            "null"
-            if v is None
-            else "boolean"
-            if isinstance(v, bool)
-            else "integer"
-            if isinstance(v, int)
-            else "number"
-            if isinstance(v, float)
-            else "array"
-            if isinstance(v, list)
-            else "object"
-            if isinstance(v, dict)
-            else "string"
-        )
-    for key in ("anyOf", "oneOf", "allOf"):
-        if isinstance(schema.get(key), list):
-            for choice in schema[key]:
-                types |= _schema_types(choice, root, seen)
+    seen: set[str] = set()
+    todo = [schema]
+    while todo:  # not recursion: a chain of references can be longer than the stack
+        schema = todo.pop()
+        if not isinstance(schema, dict):
+            types.add("string")
+            continue
+        found: set[str] = set()
+        ref = schema.get("$ref", "")
+        target = _ref_target(ref, root)
+        parts = [target] if isinstance(target, dict) and ref not in seen else []
+        t = schema.get("type")
+        if isinstance(t, str):
+            found.add(t)
+        elif isinstance(t, list):
+            found.update(x for x in t if isinstance(x, str))
+        enum = schema.get("enum")
+        for v in enum if isinstance(enum, list) else ():
+            found.add(
+                "null"
+                if v is None
+                else "boolean"
+                if isinstance(v, bool)
+                else "integer"
+                if isinstance(v, int)
+                else "number"
+                if isinstance(v, float)
+                else "array"
+                if isinstance(v, list)
+                else "object"
+                if isinstance(v, dict)
+                else "string"
+            )
+        for key in ("anyOf", "oneOf", "allOf"):
+            if isinstance(schema.get(key), list):
+                parts += schema[key]
+        if not found and not parts and not isinstance(target, dict):
+            found.add("string")
+        if isinstance(target, dict):
+            seen.add(ref)
+        types |= found
+        todo += parts
     return types or {"string"}
 
 
