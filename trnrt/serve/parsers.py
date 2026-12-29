@@ -42,6 +42,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
 TOOL_OPEN, TOOL_CLOSE = "<tool_call>", "</tool_call>"
@@ -121,12 +122,33 @@ _TYPE_ALIASES = {
 }
 
 
-def _schema_types(schema) -> set[str]:
+def _ref_target(ref, root):
+    """The schema a `$ref` names by a JSON pointer into root; None for any other reference, or one to nothing."""
+    if not isinstance(ref, str) or not (ref + "/").startswith("#/"):
+        return None
+    for part in unquote(ref).split("/")[1:]:
+        try:
+            root = root[int(part)] if isinstance(root, list) else root[part.replace("~1", "/").replace("~0", "~")]
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+    return root
+
+
+def _schema_types(schema, root=None, seen: set[str] | None = None) -> set[str]:
     """utils.py extract_types_from_schema: `type` (string or list), types implied by `enum`,
-    and anyOf / oneOf / allOf, recursively; {"string"} when nothing is declared."""
+    and anyOf / oneOf / allOf, recursively; {"string"} when nothing is declared. Also what a `$ref` into root names
+    (Pydantic writes every nested model and enum as one), each followed once (seen)."""
     if not isinstance(schema, dict):
         return {"string"}
+    seen = set() if seen is None else seen
     types: set[str] = set()
+    ref = schema.get("$ref", "")
+    target = _ref_target(ref, root)
+    if isinstance(target, dict):
+        if ref in seen:
+            return set()
+        seen.add(ref)
+        types |= _schema_types(target, root, seen)
     t = schema.get("type")
     if isinstance(t, str):
         types.add(t)
@@ -152,8 +174,19 @@ def _schema_types(schema) -> set[str]:
     for key in ("anyOf", "oneOf", "allOf"):
         if isinstance(schema.get(key), list):
             for choice in schema[key]:
-                types |= _schema_types(choice)
+                types |= _schema_types(choice, root, seen)
     return types or {"string"}
+
+
+def _arg_schemas(params) -> dict[str, dict]:
+    """The declared arguments of a tool's `parameters`, by key, each as the plain `type` list its schema comes to."""
+    if not isinstance(params, dict):
+        return {}
+    top = params if "properties" in params else _ref_target(params.get("$ref"), params)
+    props = top.get("properties") if isinstance(top, dict) else None
+    if not isinstance(props, dict):
+        return {}
+    return {k: {"type": list(_schema_types(v, params))} for k, v in props.items() if isinstance(v, dict)}
 
 
 def _finite(obj) -> bool:
@@ -689,6 +722,7 @@ class StreamParser:
         self.tfmt: _ToolFormat = _format(TOOL_PARSERS, tool_parser, "tool-call")
         self.tools = bool(tools)
         self.tool_defs = tool_defs
+        self._schemas: dict[str, dict] = {}  # _arg_schemas by tool name, as every push of a call reads them
         self.parallel = parallel_tool_calls
         self.saw_tool = False
         self.reasoning_opened = False
@@ -804,8 +838,9 @@ class StreamParser:
         for t in self.tool_defs or ():
             fn = t.get("function") if isinstance(t, dict) else None
             if isinstance(fn, dict) and fn.get("name") == name:
-                params = fn.get("parameters")
-                return (params.get("properties") or {}) if isinstance(params, dict) else {}
+                if name not in self._schemas:
+                    self._schemas[name] = _arg_schemas(fn.get("parameters"))
+                return self._schemas[name]
         return {}
 
     def _offered(self, name: str) -> bool:

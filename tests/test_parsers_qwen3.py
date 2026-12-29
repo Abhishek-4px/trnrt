@@ -112,6 +112,66 @@ def test_schema_types():
     ]
 
 
+# What Pydantic and FastMCP send for a nested model and an enum: a `$ref` into the parameters' own `$defs`
+# (zod-to-json-schema also points at `#/definitions` and at a property it has already written)
+REF_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "where": {"$ref": "#/$defs/Place"},
+        "back": {"anyOf": [{"$ref": "#/$defs/Place"}, {"type": "null"}], "default": None},
+        "level": {"allOf": [{"$ref": "#/$defs/Level"}], "default": 1},
+        "again": {"$ref": "#/properties/back/anyOf/0"},
+        "unit": {"$ref": "#/$defs/Unit"},
+        "loop": {"$ref": "#/$defs/Loop"},
+        "gone": {"$ref": "#/$defs/Gone"},
+        "far": {"$ref": "https://example.com/place.json"},
+    },
+    "$defs": {
+        "Place": {"type": "object", "properties": {"city": {"type": "string"}, "zip": {"type": "string"}}},
+        "Level": {"enum": [1, 2, 3], "type": "integer"},
+        "Unit": {"enum": ["1", "c"], "type": "string"},
+        "Loop": {"anyOf": [{"$ref": "#/$defs/Loop"}, {"type": "array", "items": {"$ref": "#/$defs/Loop"}}]},
+    },
+}
+REF_VALUES = {
+    "where": {"city": "Paris", "zip": "1"},
+    "back": None,
+    "level": 2,
+    "again": {"city": "Rome", "zip": "2"},
+    "unit": "1",
+    "loop": [[]],
+    "gone": "3",  # a reference that names nothing here declares no type, so the value stays a string
+    "far": "4",
+}
+
+
+# A recursive Pydantic model is a reference at the top level too
+TREE_PARAMETERS = {
+    "$ref": "#/$defs/Tree",
+    "$defs": {
+        "Tree": {
+            "type": "object",
+            "properties": {"id": {"type": "integer"}, "kids": {"type": "array", "items": {"$ref": "#/$defs/Tree"}}},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize("tool_parser", ["qwen3_coder", "glm47"])
+@pytest.mark.parametrize(
+    ("parameters", "values"), [(REF_PARAMETERS, REF_VALUES), (TREE_PARAMETERS, {"id": 1, "kids": [{"id": 2}]})]
+)
+def test_a_schema_reference_gives_the_type_it_names(parameters, values, tool_parser):
+    raw = {k: v if isinstance(v, str) else json.dumps(v) for k, v in values.items()}
+    if tool_parser == "glm47":
+        out = "f" + "".join(f"<arg_key>{k}</arg_key><arg_value>{v}</arg_value>" for k, v in raw.items())
+    else:
+        out = "<function=f>" + "".join(f"<parameter={k}>{v}</parameter>" for k, v in raw.items()) + "</function>"
+    kw = {**KW, "tool_parser": tool_parser, "tool_defs": [{"function": {"name": "f", "parameters": parameters}}]}
+    m = check_streaming(f"<tool_call>{out}</tool_call>", forbidden=TAGS, **kw)
+    assert args(m) == [values]
+
+
 def test_a_value_that_does_not_fit_its_type_stays_a_string():
     out = "<tool_call><function=get_weather><parameter=days>three</parameter></function></tool_call>"
     assert args(parse_full(out, **KW)) == [{"days": "three"}]
