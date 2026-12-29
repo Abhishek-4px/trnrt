@@ -147,12 +147,13 @@ REF_VALUES = {
 
 # A recursive Pydantic model is a reference at the top level too
 TREE_PARAMETERS = {
-    "$ref": "#/$defs/Tree",
+    "$ref": "#/$defs/Root",
     "$defs": {
+        "Root": {"$ref": "#/$defs/Tree"},
         "Tree": {
             "type": "object",
             "properties": {"id": {"type": "integer"}, "kids": {"type": "array", "items": {"$ref": "#/$defs/Tree"}}},
-        }
+        },
     },
 }
 
@@ -180,6 +181,8 @@ def test_schema_references_repeat_chain_and_index_lists():
     assert _schema_types({"anyOf": twice}, root) == {"string", "integer"}
     assert _schema_types({"$ref": "#/$defs/A0"}, root) == {"integer"}  # longer than Python's stack
     assert _schema_types({"$ref": "#/anyOf/1"}, root) == {"integer"}
+    zod = {"definitions": {"Level": {"type": "integer"}}}
+    assert _schema_types({"$ref": "#/definitions/Level"}, zod) == {"integer"}
     for index in ("-1", "+1", "01", "2", ""):
         assert _schema_types({"$ref": f"#/anyOf/{index}"}, root) == {"string"}
 

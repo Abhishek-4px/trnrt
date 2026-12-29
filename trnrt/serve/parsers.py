@@ -191,7 +191,10 @@ def _arg_schemas(params) -> dict[str, dict]:
     """The declared arguments of a tool's `parameters`, by key, each as the plain `type` list its schema comes to."""
     if not isinstance(params, dict):
         return {}
-    top = params if "properties" in params else _ref_target(params.get("$ref"), params)
+    top, seen = params, set()
+    while isinstance(top, dict) and "properties" not in top and (ref := str(top.get("$ref"))) not in seen:
+        seen.add(ref)
+        top = _ref_target(ref, params)
     props = top.get("properties") if isinstance(top, dict) else None
     if not isinstance(props, dict):
         return {}
