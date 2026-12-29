@@ -183,7 +183,7 @@ def test_schema_references_repeat_chain_and_index_lists():
     assert _schema_types({"$ref": "#/anyOf/1"}, root) == {"integer"}
     zod = {"definitions": {"Level": {"type": "integer"}}}
     assert _schema_types({"$ref": "#/definitions/Level"}, zod) == {"integer"}
-    for index in ("-1", "+1", "01", "2", ""):
+    for index in ("-1", "+1", "01", "2", "9" * 5000, ""):
         assert _schema_types({"$ref": f"#/anyOf/{index}"}, root) == {"string"}
 
 

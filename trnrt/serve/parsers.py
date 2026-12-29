@@ -132,7 +132,7 @@ def _ref_target(ref, root):
                 root = root[int(part)] if re.fullmatch("0|[1-9][0-9]*", part) else None
             else:
                 root = root[part.replace("~1", "/").replace("~0", "~")]
-        except (KeyError, IndexError, TypeError):
+        except (KeyError, IndexError, TypeError, ValueError):
             return None
     return root
 
